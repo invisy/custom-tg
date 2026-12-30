@@ -29,5 +29,11 @@ public final class WhisperNative {
      */
     public static native byte[] transcribe(long model, float[] pcm, int count, String language, String expected, ByteBuffer cancel, Listener listener);
 
+    /**
+     * As {@link #transcribe}, with times: UTF-8 "language\\n", then "start ms\\tend ms\\ttext\\n" for each caption of about
+     * {@code maxChars} characters, cut between words. Null: failed or stopped.
+     */
+    public static native byte[] captions(long model, float[] pcm, int count, String language, String expected, int maxChars, ByteBuffer cancel);
+
     public static native void free(long model);
 }

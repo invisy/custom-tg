@@ -1,6 +1,6 @@
 // [WHISPER] Voice and round video messages -> text with Whisper small (whisper.cpp), on the device. The model is an
 // asset of the APK: nothing is downloaded. Takes the place of tinyasr behind the transcribe button (TranscribeButton)
-// while it's switched on; dictation and captions stay with tinyasr.
+// while it's switched on; WhisperCaptions makes captions of videos with it; dictation stays with tinyasr.
 package org.telegram.ui.Dictation;
 
 import android.content.res.AssetFileDescriptor;
@@ -84,6 +84,28 @@ public final class WhisperAsr {
     public static synchronized void setEnabled(boolean on) {
         enabled = on && isSupported();
         MessagesController.getGlobalMainSettings().edit().putBoolean(PREF, on).apply();
+    }
+
+    static boolean isUkrainian() {
+        return "uk".equals(org.telegram.messenger.LocaleController.getInstance().getCurrentLocale().getLanguage());
+    }
+
+    /**
+     * A piece of a video's audio -> what {@link WhisperNative#captions} returns; null: failed or stopped. Called from a
+     * thread of the caller's own and waits its turn: a voice message tapped meanwhile is transcribed between two pieces.
+     */
+    static byte[] captions(float[] pcm, String language, String expected, int maxChars, ByteBuffer cancel) throws Exception {
+        return executor.submit(() -> {
+            if (cancel.getInt(0) != 0 || !ensureModel()) return null;
+            org.telegram.ui.Components.ChatAutoplayCaptions.setForegroundTranscribing(true);
+            try {
+                final String l = language != null ? language : heardLanguage(pcm, pcm.length);
+                return WhisperNative.captions(model, pcm, pcm.length, l, expected, maxChars, cancel);
+            } finally {
+                org.telegram.ui.Components.ChatAutoplayCaptions.setForegroundTranscribing(false);
+                scheduleUnload();
+            }
+        }).get();
     }
 
     /** The message's file (.ogg or .mp4) -> its text, growing piece by piece; returns a cancel. */
@@ -178,7 +200,7 @@ public final class WhisperAsr {
     }
 
     /** The chat's and the user's languages, with Ukrainian and English always among them: "uk,en,pl". */
-    private static String expectedLanguages(long dialogId) {
+    static String expectedLanguages(long dialogId) {
         final LinkedHashSet<String> out = new LinkedHashSet<>();
         out.add("uk");
         out.add("en");

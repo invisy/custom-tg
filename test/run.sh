@@ -14,4 +14,5 @@ cmake --build "$WORK/build" --target tgwhisper_test -j "$(nproc)" >"$WORK/log" 2
 T="$WORK/build/tgwhisper_test" WAV="$WHISPER/samples/jfk.wav"
 "$T" "$MODEL" "$WAV" en "${EXPECT-country}"
 "$T" "$MODEL" "$WAV" auto "${EXPECT-country}"
+"$T" "$MODEL" "$WAV" --captions
 "$T" "$MODEL" "$WAV" --cancel

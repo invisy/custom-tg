@@ -1,4 +1,4 @@
-// tgwhisper_test model.bin audio.wav [language] [expected words] [--cancel]
+// tgwhisper_test model.bin audio.wav [language] [expected words] [--cancel | --captions]
 // The model is read from the middle of a bigger file, as from an APK. audio.wav: 16 kHz mono PCM16, 44-byte header.
 #include <cstdio>
 #include <cstring>
@@ -12,6 +12,8 @@
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
     const bool cancelTest = argc > 3 && strcmp(argv[argc - 1], "--cancel") == 0;
+
+    const bool captionsTest = argc > 3 && strcmp(argv[argc - 1], "--captions") == 0;
 
     char tmp[] = "/tmp/tgwXXXXXX";
     const int fd = mkstemp(tmp);
@@ -42,9 +44,10 @@ int main(int argc, char **argv) {
     fseek(w, 44, SEEK_SET);
     for (int16_t s; fread(&s, 2, 1, w) == 1;) r.pcm.push_back(s / 32768.f);
     fclose(w);
-    r.language = argc > 3 && strcmp(argv[3], "auto") != 0 && !cancelTest ? argv[3] : "";
+    r.language = argc > 3 && strcmp(argv[3], "auto") != 0 && !cancelTest && !captionsTest ? argv[3] : "";
     r.expected = {"uk", "en"};
     r.threads = 4;
+    if (captionsTest) r.captionChars = 24;
     int32_t cancel = 0;
     r.cancel = &cancel;
     int partials = 0;
@@ -61,6 +64,20 @@ int main(int argc, char **argv) {
     };
     const tgw::Result res = tgw::transcribe(ctx, r);
     whisper_free(ctx);
+    if (captionsTest) {
+        const int64_t audioMs = (int64_t) r.pcm.size() / 16 + 1;
+        int64_t last = 0;
+        for (const tgw::Segment &s : res.segments) {
+            printf("caption %6lld - %6lld: %s\n", (long long) s.start, (long long) s.end, s.text.c_str());
+            if (s.start < last || s.end < s.start || s.end > audioMs || s.text.size() > 48) {
+                fprintf(stderr, "wrong times or length\n");
+                return 1;
+            }
+            last = s.start;
+        }
+        printf("captions: ok=%d, %d pieces\n", res.ok, (int) res.segments.size());
+        return res.ok ? 0 : 1;
+    }
     if (cancelTest) {
         printf("cancel: ok=%d after %d pieces\n", res.ok, partials);
         return res.ok ? 1 : 0;

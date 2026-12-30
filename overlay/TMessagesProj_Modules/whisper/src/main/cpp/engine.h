@@ -17,15 +17,22 @@ struct Request {
     std::vector<float> pcm;            // mono, 16 kHz
     std::string language;              // "uk"; empty or unknown to Whisper: detected
     std::vector<std::string> expected; // languages to prefer when the detection is unsure
+    int captionChars = 0;              // captions: Result.segments, each of about this many characters; 0: text only
     int threads = 0;                   // 0: as many as pinToBigCores found
     const volatile int32_t *cancel = nullptr; // non-zero: stop
     std::function<void(const std::string &)> onPartial; // the whole text so far
+};
+
+struct Segment {
+    int64_t start, end; // ms from the beginning of the audio
+    std::string text;
 };
 
 struct Result {
     bool ok = false; // false: failed or cancelled
     std::string text;
     std::string language;
+    std::vector<Segment> segments;
 };
 
 Result transcribe(whisper_context *ctx, Request &request);

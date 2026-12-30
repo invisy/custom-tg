@@ -57,6 +57,23 @@ std::string textOf(whisper_context *ctx) {
     return out;
 }
 
+std::vector<Segment> segmentsOf(whisper_context *ctx, int64_t audioMs) {
+    std::vector<Segment> out;
+    const int n = whisper_full_n_segments(ctx);
+    for (int i = 0; i < n; i++) {
+        if (whisper_full_get_segment_no_speech_prob(ctx, i) > .8f) continue; // music, noise: what's "heard" there is made up
+        Segment s{whisper_full_get_segment_t0(ctx, i) * 10, whisper_full_get_segment_t1(ctx, i) * 10, trim(whisper_full_get_segment_text(ctx, i))};
+        for (char &c : s.text) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        if (s.text.empty()) continue;
+        // the times of words are an estimate: kept in order and inside the audio
+        const int64_t from = out.empty() ? 0 : out.back().start;
+        s.start = std::min(std::max(s.start, from), audioMs);
+        s.end = std::min(std::max(s.end, s.start), audioMs);
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
 // Whisper's own verdict when it's sure; otherwise the likeliest of the languages expected in this chat.
 std::string detect(whisper_context *ctx, const Request &r, int threads) {
     if (whisper_pcm_to_mel(ctx, r.pcm.data(), (int) r.pcm.size(), threads) != 0) return "";
@@ -134,6 +151,7 @@ int pinToBigCores() {
 Result transcribe(whisper_context *ctx, Request &r) {
     Result result;
     if (ctx == nullptr || r.pcm.empty() || cancelled(r)) return result;
+    const int64_t audioMs = (int64_t) r.pcm.size() / 16;
     if (r.pcm.size() < 17600) r.pcm.resize(17600, 0.f); // Whisper takes nothing under a second
     const int threads = r.threads > 0 ? r.threads : 2;
 
@@ -152,6 +170,11 @@ Result transcribe(whisper_context *ctx, Request &r) {
     p.greedy.best_of = 2;
     p.temperature_inc = .4f; // at most two retries of an unsure window: each costs as much as the first try
     p.print_progress = p.print_realtime = p.print_timestamps = p.print_special = false;
+    if (r.captionChars > 0) {
+        p.token_timestamps = true;
+        p.max_len = r.captionChars;
+        p.split_on_word = true;
+    }
     p.new_segment_callback = [](whisper_context *c, whisper_state *, int, void *user) {
         auto *request = static_cast<Request *>(user);
         if (request->onPartial && !cancelled(*request)) request->onPartial(textOf(c));
@@ -163,6 +186,7 @@ Result transcribe(whisper_context *ctx, Request &r) {
     if (whisper_full(ctx, p, r.pcm.data(), (int) r.pcm.size()) != 0 || cancelled(r)) return result;
     result.text = textOf(ctx);
     result.language = language;
+    if (r.captionChars > 0) result.segments = segmentsOf(ctx, audioMs);
     result.ok = true;
     return result;
 }

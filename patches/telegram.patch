@@ -54,11 +54,104 @@ index c4a3632..af40c59 100644
  
      static {
          if (ApplicationLoader.applicationContext != null) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAudio.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAudio.java
+index 9290951..027bad9 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAudio.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAudio.java
+@@ -308,8 +308,8 @@ class ChatMessageAudio {
+                     cell.wasTranscriptionOpen = true;
+                 }
+             };
+-            cell.transcribeButton.setOpen(cell.currentMessageObject.messageOwner != null && cell.currentMessageObject.messageOwner.voiceTranscriptionOpen && cell.currentMessageObject.messageOwner.voiceTranscriptionFinal && TranscribeButton.isVideoTranscriptionOpen(cell.currentMessageObject), false);
+-            cell.transcribeButton.setLoading(TranscribeButton.isTranscribing(cell.currentMessageObject), false);
++            cell.transcribeButton.setOpen(cell.currentMessageObject.messageOwner != null && cell.currentMessageObject.messageOwner.voiceTranscriptionOpen && cell.currentMessageObject.messageOwner.voiceTranscriptionFinal && TranscribeButton.isVideoTranscriptionOpen(cell.currentMessageObject) || org.telegram.ui.Dictation.WhisperCaptions.isButtonOn(cell.currentMessageObject), false);
++            cell.transcribeButton.setLoading(TranscribeButton.isTranscribing(cell.currentMessageObject) || org.telegram.ui.Dictation.WhisperCaptions.isButtonLoading(cell.currentMessageObject), false);
+             cell.transcribeButton.setLock(TranscribeButton.showTranscribeLock(cell.currentMessageObject), false);
+         }
+         if (cell.drawSideButton != 0) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+index a614ddb..060eb0a 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -5035,6 +5035,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         if (!result) {
+             result = checkOtherButtonMotionEvent(event);
+         }
++        if (!result && documentAttachType == DOCUMENT_ATTACH_TYPE_VIDEO) { // [WHISPER] the CC button
++            result = org.telegram.ui.Dictation.WhisperCaptions.onTouch(this, event, getEventX(event), getEventY(event), currentMessageObject, photoImage);
++        }
+         if (!result) {
+             result = checkSponsoredCloseMotionEvent(event);
+         }
+@@ -11244,8 +11247,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+             quoteHighlight = null;
+         }
+         if (transcribeButton != null) {
+-            transcribeButton.setOpen(currentMessageObject.messageOwner != null && currentMessageObject.messageOwner.voiceTranscriptionOpen && currentMessageObject.messageOwner.voiceTranscriptionFinal && TranscribeButton.isVideoTranscriptionOpen(currentMessageObject), !messageIdChanged);
+-            transcribeButton.setLoading(TranscribeButton.isTranscribing(currentMessageObject), !messageIdChanged);
++            transcribeButton.setOpen(currentMessageObject.messageOwner != null && currentMessageObject.messageOwner.voiceTranscriptionOpen && currentMessageObject.messageOwner.voiceTranscriptionFinal && TranscribeButton.isVideoTranscriptionOpen(currentMessageObject) || org.telegram.ui.Dictation.WhisperCaptions.isButtonOn(currentMessageObject), !messageIdChanged);
++            transcribeButton.setLoading(TranscribeButton.isTranscribing(currentMessageObject) || org.telegram.ui.Dictation.WhisperCaptions.isButtonLoading(currentMessageObject), !messageIdChanged);
+             transcribeButton.setLock(TranscribeButton.showTranscribeLock(currentMessageObject), !messageIdChanged);
+         }
+         updateWaveform();
+@@ -14029,6 +14032,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+                         drawRoundProgress(canvas);
+                     }
+                 }
++                if (!hasLinkPreview && getVideoTranscriptionProgress() == 0) { // [WHISPER] captions over the circle
++                    final AnimatedFileDrawable played = photoImage.getAnimation();
++                    org.telegram.ui.Dictation.WhisperCaptions.drawRound(this, canvas, currentMessageObject, photoImage, MediaController.getInstance().isPlayingMessage(currentMessageObject)
++                        ? MediaController.getInstance().getShownFrameMs(currentMessageObject) : played != null && played.hasBitmap() ? played.getCurrentProgressMs() : -1);
++                }
+             }
+         }
+ 
+@@ -23843,6 +23851,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         lastAnimationTime = newAnimationTime;
+         closeExplanationX = -1;
+         closeExplanationY = -1;
++        if (documentAttachType == DOCUMENT_ATTACH_TYPE_VIDEO && MediaController.getInstance().isPlayingMessage(currentMessageObject)) { // [WHISPER]
++            org.telegram.ui.Dictation.WhisperCaptions.drawVideo(this, canvas, currentMessageObject, photoImage, MediaController.getInstance().getShownFrameMs(currentMessageObject));
++        }
+ 
+         if (currentMessageObject.hadAnimationNotReadyLoading && photoImage.getVisible() && !currentMessageObject.needDrawBluredPreview() && (documentAttachType == DOCUMENT_ATTACH_TYPE_ROUND || documentAttachType == DOCUMENT_ATTACH_TYPE_VIDEO || documentAttachType == DOCUMENT_ATTACH_TYPE_GIF)) {
+             AnimatedFileDrawable animation = photoImage.getAnimation();
+@@ -25753,7 +25764,13 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+             }
+         }
+         final boolean drawn = photoImage.draw(canvas);
+-        if (documentAttachType == DOCUMENT_ATTACH_TYPE_VIDEO && autoPlayingMedia && currentMessageObject != null
++        // [WHISPER] a video playing here with its sound is drawn over the cell: its captions are drawn over that, in drawOverlays
++        if (documentAttachType == DOCUMENT_ATTACH_TYPE_VIDEO && currentMessageObject != null && !MediaController.getInstance().isPlayingMessage(currentMessageObject)
++            && !PhotoViewer.isPlayingMessage(currentMessageObject)) {
++            final AnimatedFileDrawable played = autoPlayingMedia ? photoImage.getAnimation() : null;
++            org.telegram.ui.Dictation.WhisperCaptions.drawVideo(this, canvas, currentMessageObject, photoImage, played != null && played.hasBitmap() ? played.getCurrentProgressMs() : -1);
++        }
++        if (documentAttachType == DOCUMENT_ATTACH_TYPE_VIDEO && autoPlayingMedia && currentMessageObject != null && !org.telegram.ui.Dictation.WhisperCaptions.exists(currentMessageObject)
+             && currentMessageObject.isVideo() && !isRoundVideo && !currentMessageObject.isGif()
+             && !currentMessageObject.isLivePhoto() && !currentMessageObject.needDrawBluredPreview()
+             && !PhotoViewer.isPlayingMessage(currentMessageObject)) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java
-index f41a124..f2f8777 100644
+index f41a124..f4ecbc1 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java
-@@ -737,6 +737,8 @@ public class TranscribeButton {
+@@ -208,6 +208,15 @@ public class TranscribeButton {
+         }
+         clickedToOpen = false;
+         final MessageObject messageObject = parent.getMessageObject();
++        if (org.telegram.ui.Dictation.WhisperCaptions.isForButton(messageObject)) { // [WHISPER] a round video: captions over it
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && selectorDrawable instanceof RippleDrawable) {
++                selectorDrawable.setState(StateSet.NOTHING);
++                parent.invalidate();
++            }
++            pressed = false;
++            org.telegram.ui.Dictation.WhisperCaptions.toggle(messageObject, null);
++            return;
++        }
+         if (shouldBeOpen && messageObject != null && messageObject.messageOwner != null && messageObject.messageOwner.voiceTranscriptionExpanded
+             && messageObject.transcriptionPreviewable && messageObject.canTranscriptionPreview()) {
+             // expanded → half: the first lines with "Show transcript", the button stays open
+@@ -737,6 +746,8 @@ public class TranscribeButton {
                  AndroidUtilities.runOnUIThread(() -> {
                      NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject, null, null, (Boolean) true, (Boolean) true);
                  });
@@ -67,7 +160,7 @@ index f41a124..f2f8777 100644
              } else if (useLocal(messageObject)) {
                  // [DICTATION] the model isn't here and won't download by itself (auto-download off for this network):
                  // nothing would transcribe — the speech settings instead, where it's downloaded by hand
-@@ -906,6 +908,9 @@ public class TranscribeButton {
+@@ -906,6 +917,9 @@ public class TranscribeButton {
       *  settings). */
      public static boolean useLocal(MessageObject messageObject) {
          if (messageObject == null || !messageObject.isVoice() && !messageObject.isRoundVideo()) return false;
@@ -77,7 +170,7 @@ index f41a124..f2f8777 100644
          // a secret chat's messages aren't on the server: on the device whatever the setting says, or not at all
          final boolean local = isSecret(messageObject)
              || org.telegram.ui.Dictation.DictationAsr.isLocalTranscription(messageObject.currentAccount);
-@@ -983,6 +988,11 @@ public class TranscribeButton {
+@@ -983,6 +997,11 @@ public class TranscribeButton {
          if (BuildVars.LOGS_ENABLED) {
              FileLog.d("server transcription of msg_id=" + messageObject.getId() + " pending while on-device now: transcribing on the device");
          }
@@ -89,7 +182,7 @@ index f41a124..f2f8777 100644
          final org.telegram.ui.Dictation.DictationAsr.Route route = org.telegram.ui.Dictation.DictationAsr.route(
              org.telegram.ui.Dictation.DictationLanguages.collectForFile(messageObject.getDialogId()));
          if (route == null || org.telegram.ui.Dictation.DictationAsr.needsManualDownload(route.model)) {
-@@ -1035,14 +1045,14 @@ public class TranscribeButton {
+@@ -1035,14 +1054,14 @@ public class TranscribeButton {
          final int account = messageObject.currentAccount;
          final long dialogId = messageObject.getDialogId();
          final long start = SystemClock.elapsedRealtime();
@@ -108,7 +201,7 @@ index f41a124..f2f8777 100644
              @Override
              public void onModelMissing(String language) {
                  localCancels.remove(key);
-@@ -1075,7 +1085,7 @@ public class TranscribeButton {
+@@ -1075,7 +1094,7 @@ public class TranscribeButton {
                      if (TextUtils.isEmpty(text)) return;
                      // the pieces so far: shown with the loading dots (not final), stored only at the end
                      owner.voiceTranscription = text;
@@ -117,7 +210,7 @@ index f41a124..f2f8777 100644
                      owner.voiceTranscriptionLocal = true;
                      owner.voiceTranscriptionFinal = false;
                      owner.voiceTranscriptionOpen = true;
-@@ -1096,10 +1106,18 @@ public class TranscribeButton {
+@@ -1096,10 +1115,18 @@ public class TranscribeButton {
                      openVideoTranscription(messageObject);
                      MessagesStorage.getInstance(account).updateMessageVoiceTranscription(dialogId, messageObject.getId(), text, owner);
                      NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject, null, null, (Boolean) true, (Boolean) true);
@@ -138,6 +231,127 @@ index f41a124..f2f8777 100644
      }
  
      /**
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/VideoPlayerCaptions.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/VideoPlayerCaptions.java
+index 11e9457..6488e1e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/VideoPlayerCaptions.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/VideoPlayerCaptions.java
+@@ -22,6 +22,7 @@ import org.telegram.tgnet.TLRPC;
+ import org.telegram.ui.ActionBar.Theme;
+ import org.telegram.ui.Components.Paint.Views.EditTextOutline;
+ import org.telegram.ui.Dictation.DictationAsr;
++import org.telegram.ui.Dictation.WhisperCaptions;
+ import org.telegram.ui.Stories.recorder.CaptionsDownloadToast;
+ import org.telegram.ui.Stories.recorder.StoryCaptions;
+ 
+@@ -123,6 +124,10 @@ public class VideoPlayerCaptions {
+     private StoryCaptions captions;
+     private String video; // its source's key
+     private boolean active;
++    // [WHISPER] the message whose captions are Whisper's: made whole when the item is pressed, shown when they exist
++    private MessageObject whisper;
++    private StoryCaptions.Source whisperSource;
++    private final Runnable onWhisperChanged = this::updateWhisper;
+     private CaptionsDownloadToast toast;
+     private EditTextOutline textView;
+     private ArrayList<StoryCaptions.Segment> segments;
+@@ -151,8 +156,9 @@ public class VideoPlayerCaptions {
+      * none.
+      */
+     public void setVideo(int account, StoryCaptions.Source source, MessageObject message) {
+-        if (source != null && !DictationAsr.isLocalTranscriptionAvailable(account)) source = null;
+-        final String key = source == null ? null : source.key();
++        final boolean byWhisper = source != null && WhisperCaptions.canMake(message); // [WHISPER]
++        if (source != null && !byWhisper && !DictationAsr.isLocalTranscriptionAvailable(account)) source = null;
++        final String key = source == null ? null : (byWhisper ? "whisper|" : "") + source.key();
+         if (TextUtils.equals(key, video)) return;
+         stop();
+         if (captions != null) {
+@@ -160,6 +166,16 @@ public class VideoPlayerCaptions {
+             captions = null;
+         }
+         video = key;
++        whisper = null;
++        whisperSource = null;
++        WhisperCaptions.removeListener(onWhisperChanged);
++        if (byWhisper) {
++            whisper = message;
++            whisperSource = source;
++            WhisperCaptions.addListener(onWhisperChanged);
++            updateWhisper();
++            return;
++        }
+         if (source != null) {
+             final StoryCaptions[] self = new StoryCaptions[1];
+             final long document = message != null && message.getDocument() != null ? message.getDocument().id : 0;
+@@ -236,9 +252,32 @@ public class VideoPlayerCaptions {
+         MessagesStorage.getInstance(account).updateMessageCustomParams(message.getDialogId(), message.messageOwner);
+     }
+ 
++    /** [WHISPER] Its captions were made, hidden, shown or are being made: what is drawn follows. */
++    private void updateWhisper() {
++        if (whisper == null) return;
++        final boolean on = WhisperCaptions.isShown(whisper) || WhisperCaptions.isMaking(whisper);
++        if (on && !active) {
++            active = true;
++            createView();
++            lineWidth = 0;
++            updateLineWidth();
++            textView.removeCallbacks(tick);
++            textView.postOnAnimation(tick);
++        } else if (!on && active) {
++            stop();
++        }
++        if (on) segments = WhisperCaptions.segments(whisper);
++        host.onCaptionsStateChanged();
++    }
++
++    /** [WHISPER] "Making captions… 45%", or null: they aren't being made. */
++    public String getMakingText() {
++        return whisper != null && WhisperCaptions.isMaking(whisper) ? WhisperCaptions.makingText(WhisperCaptions.percent(whisper)) : null;
++    }
++
+     /** Speech in a language a speech model knows was heard in the video: live captions are offered. */
+     public boolean isAvailable() {
+-        return captions != null && captions.isAvailable();
++        return whisper != null || captions != null && captions.isAvailable();
+     }
+ 
+     /** Captions are being made and shown. */
+@@ -249,6 +288,10 @@ public class VideoPlayerCaptions {
+     /** The menu item was pressed: on (the model downloading if it isn't here) or off, for this and the next videos. */
+     public void toggle() {
+         if (!isAvailable()) return;
++        if (whisper != null) { // [WHISPER]
++            WhisperCaptions.toggle(whisper, whisperSource);
++            return;
++        }
+         if (active) {
+             setWanted(false);
+             stop();
+@@ -326,6 +369,9 @@ public class VideoPlayerCaptions {
+             captions = null;
+         }
+         video = null;
++        whisper = null;
++        whisperSource = null;
++        WhisperCaptions.removeListener(onWhisperChanged);
+     }
+ 
+     /** The captions' lines as wide as the container allows now (it turns, a foldable unfolds): the captions re-cut. */
+@@ -389,6 +435,13 @@ public class VideoPlayerCaptions {
+                 }
+             }
+         }
++        if (now == null && whisper != null && (segments == null || segments.isEmpty() || ms >= segments.get(segments.size() - 1).end)) {
++            final String making = getMakingText(); // [WHISPER] not made as far as here yet
++            if (making != null) {
++                now = new StoryCaptions.Segment();
++                now.text = making;
++            }
++        }
+         final boolean show = now != null && !TextUtils.isEmpty(now.text);
+         if (show) {
+             if (now != current || !TextUtils.equals(now.text, textView.getText())) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java
 index e51a6c8..b203c6e 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java
@@ -152,18 +366,18 @@ index e51a6c8..b203c6e 100644
              final File f = new File(path);
              if (isOgg(path)) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java
-index 0477ec6..c1dfd9b 100644
+index 0477ec6..8764c23 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java
 @@ -71,6 +71,7 @@ public class SpeechSettingsActivity extends UniversalFragment {
      public static final int ID_LIVE_TEXT = 6;
      private static final int ID_SHOW_DETECTED = 8; // betas: tinylid's verdicts over a dictation
      private static final int ID_PARAGRAPHS = 13; // tinypar: long on-device transcriptions in paragraphs
-+    private static final int ID_WHISPER = 14; // [WHISPER]
++    private static final int ID_WHISPER = 14, ID_WHISPER_ROUND = 15; // [WHISPER]
      private static final int ID_COMPACT = 12; // [SPEECH-SETTINGS-LAYOUT]
      public static final int ID_TRANSCRIBE_DEVICE = 10, ID_TRANSCRIBE_CLOUD = 11; // [SPEECH-SETTINGS-WHERE]
      private static final int ID_LANGUAGE = 100; // + the row in rowLanguages (the user's languages first)
-@@ -370,6 +371,12 @@ public class SpeechSettingsActivity extends UniversalFragment {
+@@ -370,6 +371,17 @@ public class SpeechSettingsActivity extends UniversalFragment {
      protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
          items.add(UItem.asCustom(ID_COMPACT, getCompactView()));
          items.add(UItem.asShadow(null));
@@ -172,14 +386,22 @@ index 0477ec6..c1dfd9b 100644
 +            items.add(UItem.asCheck(ID_WHISPER, uk ? "Розпізнавати через Whisper" : "Transcribe with Whisper").setChecked(WhisperAsr.isEnabled()));
 +            items.add(UItem.asShadow(uk ? "Голосові й відеоповідомлення розпізнає Whisper small на цьому телефоні. Якщо вимкнути, працюватиме модель Telegram: вона швидша."
 +                : "Voice and video messages are transcribed by Whisper small on this phone. When off, Telegram's own model is used: it's faster."));
++            if (WhisperAsr.isEnabled()) {
++                items.add(UItem.asCheck(ID_WHISPER_ROUND, uk ? "Кружечки: субтитри замість тексту" : "Round videos: captions, not text").setChecked(WhisperCaptions.isRoundCaptions()));
++                items.add(UItem.asShadow(uk ? "Кнопка →A біля кружечка створює субтитри поверх нього. Для звичайних відео є кнопка CC."
++                    : "The →A button of a round video makes captions over it. Other videos have a CC button."));
++            }
 +        }
          items.add(UItem.asCheck(ID_LIVE_TEXT, LocaleController.getString(R.string.SpeechToTextLiveText)).setChecked(org.telegram.ui.VoiceLive.VoiceLive.isEnabled()));
          items.add(UItem.asShadow(LocaleController.getString(R.string.SpeechToTextLiveTextInfo)));
          final boolean local = DictationAsr.isLocalTranscription(currentAccount);
-@@ -443,6 +450,14 @@ public class SpeechSettingsActivity extends UniversalFragment {
+@@ -443,6 +455,17 @@ public class SpeechSettingsActivity extends UniversalFragment {
                  }
                  break;
              }
++            case ID_WHISPER_ROUND: // [WHISPER]
++                WhisperCaptions.setRoundCaptions(!WhisperCaptions.isRoundCaptions());
++                break;
 +            case ID_WHISPER: // [WHISPER]
 +                WhisperAsr.setEnabled(!WhisperAsr.isEnabled());
 +                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
@@ -191,6 +413,38 @@ index 0477ec6..c1dfd9b 100644
              case ID_LIVE_TEXT:
                  org.telegram.ui.VoiceLive.VoiceLive.setEnabled(!org.telegram.ui.VoiceLive.VoiceLive.isEnabled());
                  break;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+index 1a8cfd9..e8fca9d 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+@@ -2270,7 +2270,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         final boolean on = available && playerCaptions.isActive();
+         menuItem.setSubItemShown(gallery_menu_live_captions, available);
+         liveCaptionsDrawable.setOn(on, animated);
+-        liveCaptionsItem.setSubtext(getString(on ? R.string.VideoPlayerLiveCaptionsOn : R.string.VideoPlayerLiveCaptionsOff));
++        final String making = playerCaptions != null ? playerCaptions.getMakingText() : null; // [WHISPER]
++        liveCaptionsItem.setSubtext(making != null ? making : getString(on ? R.string.VideoPlayerLiveCaptionsOn : R.string.VideoPlayerLiveCaptionsOff));
+     }
+     private final static int gallery_menu_delete2 = 26;
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/StoryCaptions.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/StoryCaptions.java
+index 9124235..82782e9 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/StoryCaptions.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/StoryCaptions.java
+@@ -1570,7 +1570,12 @@ public class StoryCaptions {
+      * or returns null when the file has no audio track. On a background thread.
+      */
+     public static DictationAsr.AudioSource openAudio(File file) throws Exception {
+-        final AudioDecoder dec = new AudioDecoder(fromFile(file), 0, 0, null, null);
++        return openAudio(fromFile(file));
++    }
++
++    /** [WHISPER] {@link #openAudio(File)} of any source, a streamed one too. */
++    public static DictationAsr.AudioSource openAudio(Source source) throws Exception {
++        final AudioDecoder dec = new AudioDecoder(source, 0, 0, null, null);
+         if (!dec.hasAudio()) {
+             dec.close();
+             return null;
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
 index 5abcc1d..fded25e 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java

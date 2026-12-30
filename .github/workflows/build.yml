@@ -116,4 +116,4 @@ jobs:
           name: TG-Whisper
           path: out/TG-Whisper.apk
           compression-level: 0
-          retention-days: 30
+          retention-days: 3
