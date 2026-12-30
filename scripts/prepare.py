@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Turns a clean checkout of Telegram for Android into TG Whisper.
+"""Turns a clean checkout of Telegram for Android into TG Voice.
 
-prepare.py <telegram dir> <whisper.cpp dir> <model file>
+prepare.py <telegram dir> <whisper.cpp dir> <dir of tinyasr's models>
 Takes APP_ID, APP_NAME (versions.env) and TELEGRAM_API_ID, TELEGRAM_API_HASH (repository secrets) from the environment.
 """
+import gzip
 import os
 import re
 import shutil
@@ -14,6 +15,7 @@ from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
 OFFICIAL_ID = "org.telegram.messenger"
+SPEECH = ("en-ru-uk.tzf", "silero_vad.onnx", "tinylid.bin", "tinypar.tpar")  # SpeechBundle.java unpacks them
 
 
 def fail(message):
@@ -34,7 +36,7 @@ def swap(old, new):
 
 
 def main():
-    telegram, whisper, model = (Path(p).resolve() for p in sys.argv[1:4])
+    telegram, whisper, models = (Path(p).resolve() for p in sys.argv[1:4])
     app_id, app_name = os.environ["APP_ID"], os.environ["APP_NAME"]
     api_id = os.environ.get("TELEGRAM_API_ID", "").strip()
     api_hash = os.environ.get("TELEGRAM_API_HASH", "").strip().lower()
@@ -46,10 +48,18 @@ def main():
     subprocess.run(["git", "apply", "--whitespace=nowarn", str(ROOT / "patches/telegram.patch")], cwd=telegram, check=True)
     shutil.copytree(ROOT / "overlay", telegram, dirs_exist_ok=True)
 
-    module = telegram / "TMessagesProj_Modules/whisper/src/main"
+    module = telegram / "TMessagesProj_Modules/parakeet/src/main"
     shutil.copytree(whisper, module / "cpp/whisper.cpp", ignore=shutil.ignore_patterns(".git", "for-tests-*"), dirs_exist_ok=True)
-    (module / "assets/whisper").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(model, module / "assets/whisper/model.ggmlw")
+
+    # not ".gz": the build tools would unpack it
+    assets = telegram / "TMessagesProj/src/main/assets/speech"
+    assets.mkdir(parents=True, exist_ok=True)
+    for name in SPEECH:
+        packed = models / f"{name}.gz"
+        with gzip.open(packed) as f:
+            if len(f.read(1 << 16)) < 1 << 16:
+                fail(f"{packed} is not a model")
+        shutil.copyfile(packed, assets / f"{name}.packed")
 
     main_src = telegram / "TMessagesProj/src/main"
     java = main_src / "java/org/telegram"

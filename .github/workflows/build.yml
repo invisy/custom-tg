@@ -43,21 +43,37 @@ jobs:
           git init -q whisper.cpp && cd whisper.cpp
           git fetch -q --depth 1 https://github.com/ggml-org/whisper.cpp.git "$WHISPER_CPP_COMMIT"
           git checkout -q FETCH_HEAD
+          git apply ../patches/whisper.cpp.patch
 
-      - name: Whisper model (cache)
+      - name: Parakeet (cache)
         uses: actions/cache@v6
         with:
           path: model
-          key: model-${{ env.WHISPER_MODEL }}
+          key: model-${{ env.PARAKEET_MODEL }}
 
-      - name: Whisper model
+      - name: Parakeet, as the app downloads it
         run: |
+          J=overlay/TMessagesProj/src/main/java/org/telegram/ui/Dictation/ParakeetAsr.java
+          grep -q "$PARAKEET_MODEL" $J
+          SHA=$(grep -oP 'SHA256 = "\K[0-9a-f]{64}' $J)
           mkdir -p model
-          [ -s "model/$WHISPER_MODEL" ] || curl -fL --retry 5 -o "model/$WHISPER_MODEL" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$WHISPER_MODEL"
-          ls -l model; sha256sum "model/$WHISPER_MODEL"
+          for base in $(grep -oP 'https://huggingface.co/[^"]+/' $J); do
+            curl -fsSLI -o /dev/null "$base$PARAKEET_MODEL" && echo "available: $base"
+            [ -s "model/$PARAKEET_MODEL" ] || curl -fsSL --retry 5 -o "model/$PARAKEET_MODEL" "$base$PARAKEET_MODEL"
+          done
+          ls -l model
+          echo "$SHA  model/$PARAKEET_MODEL" | sha256sum -c
 
-      - name: Test the model and the engine with a real recording
-        run: test/run.sh whisper.cpp "model/$WHISPER_MODEL"
+      - name: Test Parakeet with a real recording
+        run: test/run.sh whisper.cpp "model/$PARAKEET_MODEL"
+
+      - name: tinyasr's models
+        run: |
+          mkdir -p tinyasr
+          for f in en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do
+            curl -fsSL --retry 5 -o "tinyasr/$f.gz" "https://raw.githubusercontent.com/dkaraush/tinyasr/$TINYASR_COMMIT/models/$f.gz"
+          done
+          gzip -t tinyasr/*.gz && ls -l tinyasr
 
       - name: Telegram
         run: |
@@ -70,11 +86,11 @@ jobs:
           done
           exit 1
 
-      - name: Put Whisper into Telegram
+      - name: Put the speech models into Telegram
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-        run: python3 scripts/prepare.py telegram whisper.cpp "model/$WHISPER_MODEL"
+        run: python3 scripts/prepare.py telegram whisper.cpp tinyasr
 
       - uses: actions/setup-java@v6
         with:
@@ -101,19 +117,20 @@ jobs:
         run: |
           APK=$(find telegram/TMessagesProj_App/build/outputs/apk/afat/release -name '*.apk' | head -1)
           [ -n "$APK" ] || { echo "::error::APK не знайдено"; exit 1; }
-          mkdir -p out && cp "$APK" out/TG-Whisper.apk
-          unzip -v out/TG-Whisper.apk > list.txt
-          grep 'lib/arm64-v8a/libtgwhisper.so' list.txt
-          grep 'assets/whisper/model.ggmlw' list.txt | tee /dev/stderr | grep -q Stored || { echo "::error::Модель стиснута: застосунок не зможе її прочитати"; exit 1; }
+          mkdir -p out && cp "$APK" out/TG-Voice.apk
+          unzip -v out/TG-Voice.apk > list.txt
+          grep 'lib/arm64-v8a/libtgparakeet.so' list.txt
+          for f in en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do grep "assets/speech/$f.packed" list.txt; done
+          if grep -i whisper list.txt; then echo "::error::В APK лишився Whisper"; exit 1; fi
           BT="$ANDROID_HOME/build-tools/36.0.0"
-          "$BT/apksigner" verify --print-certs out/TG-Whisper.apk | head -3
-          "$BT/aapt2" dump badging out/TG-Whisper.apk | grep -E '^package|native-code' 
-          "$BT/aapt2" dump badging out/TG-Whisper.apk | grep -q "package: name='$APP_ID'"
+          "$BT/apksigner" verify --print-certs out/TG-Voice.apk | head -3
+          "$BT/aapt2" dump badging out/TG-Voice.apk | grep -E '^package|native-code' 
+          "$BT/aapt2" dump badging out/TG-Voice.apk | grep -q "package: name='$APP_ID'"
           ls -l out
 
       - uses: actions/upload-artifact@v7
         with:
-          name: TG-Whisper
-          path: out/TG-Whisper.apk
+          name: TG-Voice
+          path: out/TG-Voice.apk
           compression-level: 0
           retention-days: 3

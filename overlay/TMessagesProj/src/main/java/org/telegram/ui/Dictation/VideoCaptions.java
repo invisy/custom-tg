@@ -1,5 +1,5 @@
-// [WHISPER] Captions of round video messages and videos: made once, when their button is pressed (the whole audio goes
-// through Whisper small on this device), kept in the app's files by the video's document, and shown over the video as it
+// [TGV] Captions of round video messages and videos: made once, when their button is pressed (the whole audio goes
+// through tinyasr, or Parakeet when it's picked in the settings, on this device), kept in the app's files by the video's document, and shown over the video as it
 // plays: in the chat (ChatMessageCell) and in the player (VideoPlayerCaptions). Pressed again, they hide or show.
 // Everything here is on the main thread unless said otherwise.
 package org.telegram.ui.Dictation;
@@ -39,21 +39,15 @@ import org.telegram.ui.Stories.recorder.StoryCaptions;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.WeakHashMap;
 
-public final class WhisperCaptions {
+public final class VideoCaptions {
 
-    private static final String PREF_ROUND = "whisper_round_captions";
-    private static final int RATE = 16000;
-    // Whisper hears 30 s at a time: a piece just under that is one pass, cut where it's quietest near its end
-    private static final int PIECE = 28 * RATE, PIECE_MIN = 22 * RATE;
-    private static final int MAX_CHARS = 48;
+    private static final String PREF_ROUND = "tgv_round_captions";
+    private static final int MAX_CHARS = 48; // of one caption
     private static final long MIN_SHOWN_MS = 900, JOIN_GAP_MS = 400;
 
     private static final int LOADING = 0; // looking for kept captions
@@ -70,7 +64,8 @@ public final class WhisperCaptions {
         StoryCaptions.Source pressedSource;
         int percent;
         ArrayList<StoryCaptions.Segment> segments = new ArrayList<>();
-        ByteBuffer cancel;
+        Object job; // the making going on; null: none
+        Runnable cancel;
         MessageObject message;
         final WeakHashMap<View, Boolean> cells = new WeakHashMap<>(); // where it's drawn
 
@@ -87,7 +82,7 @@ public final class WhisperCaptions {
     private static final ArrayList<Runnable> listeners = new ArrayList<>();
     private static Boolean roundCaptions;
 
-    private WhisperCaptions() {}
+    private VideoCaptions() {}
 
     // ---------------------------------------------------------------- what is asked about a message
 
@@ -104,7 +99,8 @@ public final class WhisperCaptions {
 
     /** A video or a round video message on the server that may be watched more than once. */
     public static boolean canMake(MessageObject m) {
-        if (m == null || m.messageOwner == null || !WhisperAsr.isEnabled()) return false;
+        if (m == null || m.messageOwner == null) return false;
+        if (!ParakeetAsr.isEnabled() && !DictationAsr.isLocalTranscriptionAvailable(m.currentAccount)) return false;
         if (m.preview || m.sendPreview || m.isRepostPreview || !m.isSent()) return false;
         if (!m.isRoundVideo() && (!m.isVideo() || m.isGif() || m.isLivePhoto())) return false;
         final TLRPC.Document document = m.getDocument();
@@ -153,7 +149,7 @@ public final class WhisperCaptions {
     }
 
     public static String makingText(int percent) {
-        return (WhisperAsr.isUkrainian() ? "Створюю субтитри…" : "Making captions…") + (percent > 0 ? " " + percent + "%" : "");
+        return (ParakeetAsr.isUkrainian() ? "Створюю субтитри…" : "Making captions…") + (percent > 0 ? " " + percent + "%" : "");
     }
 
     /** {@code r}: when any video's captions change. */
@@ -206,11 +202,13 @@ public final class WhisperCaptions {
     }
 
     private static void stop(Track t) {
-        if (t.cancel != null) t.cancel.putInt(0, 1);
+        final Runnable cancel = t.cancel;
+        t.job = null;
         t.cancel = null;
         t.state = NONE;
         t.percent = 0;
         t.segments = new ArrayList<>();
+        if (cancel != null) cancel.run();
         changed(t);
     }
 
@@ -219,36 +217,34 @@ public final class WhisperCaptions {
         t.percent = 0;
         t.visible = true;
         t.segments = new ArrayList<>();
-        final ByteBuffer cancel = t.cancel = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder());
+        final Object job = t.job = new Object();
         changed(t);
 
         final MessageObject m = t.message;
         if (source == null) source = localOrStreamed(m);
         if (source != null) {
-            make(t, m, source, cancel);
+            make(t, m, source, job);
             return;
         }
         // neither here nor to be streamed: downloaded first
         final String name = FileLoader.getAttachFileName(m.getDocument());
         final NotificationCenter nc = NotificationCenter.getInstance(m.currentAccount);
-        nc.addObserver(new NotificationCenter.NotificationCenterDelegate() {
-            {
-                nc.addObserver(this, NotificationCenter.fileLoadFailed);
-            }
-
+        final NotificationCenter.NotificationCenterDelegate observer = new NotificationCenter.NotificationCenterDelegate() {
             @Override
             public void didReceivedNotification(int id, int account, Object... args) {
                 if (!name.equals(args[0])) return;
                 nc.removeObserver(this, NotificationCenter.fileLoaded);
                 nc.removeObserver(this, NotificationCenter.fileLoadFailed);
-                if (t.cancel != cancel) return; // stopped meanwhile
+                if (t.job != job) return; // stopped meanwhile
                 if (id == NotificationCenter.fileLoaded && args.length > 1 && args[1] instanceof File) {
-                    make(t, m, StoryCaptions.fromFile((File) args[1]), cancel);
+                    make(t, m, StoryCaptions.fromFile((File) args[1]), job);
                 } else {
-                    failed(t, cancel, false);
+                    failed(t, null);
                 }
             }
-        }, NotificationCenter.fileLoaded);
+        };
+        nc.addObserver(observer, NotificationCenter.fileLoaded);
+        nc.addObserver(observer, NotificationCenter.fileLoadFailed);
         FileLoader.getInstance(m.currentAccount).loadFile(m.getDocument(), m, FileLoader.PRIORITY_HIGH, 0);
     }
 
@@ -267,167 +263,94 @@ public final class WhisperCaptions {
                 if (uri != null) return StoryCaptions.fromStream(uri);
             }
         } catch (Throwable e) {
-            FileLog.e("Whisper: captions: can't find the video", e);
+            FileLog.e("Captions: can't find the video", e);
         }
         return null;
     }
 
     // ---------------------------------------------------------------- making
 
-    private static void make(Track t, MessageObject m, StoryCaptions.Source source, ByteBuffer cancel) {
-        final String expected = WhisperAsr.expectedLanguages(m.getDialogId());
-        final double seconds = m.getDuration();
-        new Thread(() -> {
-            final long t0 = android.os.SystemClock.elapsedRealtime();
-            final ArrayList<StoryCaptions.Segment> all = new ArrayList<>();
-            boolean ok = false;
-            try {
-                ok = recognize(t, source, seconds, expected, cancel, all);
-            } catch (Throwable e) {
-                FileLog.e("Whisper: captions failed", e);
-            }
-            FileLog.d("Whisper: captions of " + (int) seconds + " s: " + (ok ? all.size() + " pieces" : "failed or stopped") + " in " + (android.os.SystemClock.elapsedRealtime() - t0) + " ms");
-            final boolean done = ok;
-            final ArrayList<StoryCaptions.Segment> result = tidy(all);
-            AndroidUtilities.runOnUIThread(() -> {
-                if (t.cancel != cancel) return; // stopped, or made anew
-                if (!done || result.isEmpty()) {
-                    failed(t, cancel, done);
+    private static void make(Track t, MessageObject m, StoryCaptions.Source source, Object job) {
+        final long duration = Math.max(1, (long) (m.getDuration() * 1000));
+        final long t0 = android.os.SystemClock.elapsedRealtime();
+        final boolean uk = ParakeetAsr.isUkrainian();
+        final java.util.concurrent.Callable<DictationAsr.AudioSource> audio = () -> StoryCaptions.openAudio(source);
+        final DictationAsr.FileListener listener = new DictationAsr.FileListener() {
+            @Override
+            public void onText(String text, int[] words, boolean done) {
+                if (t.job != job) return;
+                if (text == null) {
+                    failed(t, null);
                     return;
                 }
+                t.segments = cut(text, words);
+                if (!done) {
+                    t.percent = words.length < 4 ? 0 : (int) Math.min(99, words[words.length - 1] * 100L / duration);
+                    for (View cell : new ArrayList<>(t.cells.keySet())) cell.invalidate();
+                    for (Runnable r : new ArrayList<>(listeners)) r.run();
+                    return;
+                }
+                FileLog.d("Captions: " + t.segments.size() + " of " + duration + " ms of video in " + (android.os.SystemClock.elapsedRealtime() - t0) + " ms");
+                if (t.segments.isEmpty()) {
+                    failed(t, uk ? "У відео не чути мовлення" : "No speech heard in the video");
+                    return;
+                }
+                t.job = null;
                 t.cancel = null;
-                t.segments = result;
                 t.percent = 100;
                 t.state = READY;
                 save(t);
                 changed(t);
-            });
-        }, "WhisperCaptions").start();
+            }
+
+            @Override
+            public void onModelMissing(String language) {
+                if (t.job == job) failed(t, uk ? "Завантажте мову відео в налаштуваннях розшифровки" : "Download the video's language in the speech settings");
+            }
+
+            @Override
+            public void onUnknownLanguage() {
+                if (t.job == job) failed(t, uk ? "Для мови цього відео немає моделі" : "There's no model for the video's language");
+            }
+        };
+        t.cancel = ParakeetAsr.isEnabled() ? ParakeetAsr.transcribe(audio, listener)
+            : DictationAsr.transcribeAudio(audio, "a video", false, DictationAsr.route(DictationLanguages.collectForFile(m.getDialogId())),
+                DictationAsr.contextFor(m.currentAccount, m.getDialogId(), m), listener);
     }
 
-    private static void failed(Track t, ByteBuffer cancel, boolean noSpeech) {
-        if (t.cancel != cancel) return;
+    private static void failed(Track t, String why) {
         stop(t);
-        final boolean uk = WhisperAsr.isUkrainian();
-        final String text = noSpeech ? (uk ? "У відео не чути мовлення" : "No speech heard in the video")
-            : (uk ? "Не вдалося створити субтитри" : "Couldn't make captions");
+        final String text = why != null ? why : ParakeetAsr.isUkrainian() ? "Не вдалося створити субтитри" : "Couldn't make captions";
         final BaseFragment fragment = LaunchActivity.getSafeLastFragment();
         if (fragment != null) BulletinFactory.of(fragment).createSimpleBulletin(R.raw.error, text).show();
     }
 
-    /** On a thread of its own: the audio a piece at a time, each recognized before the next is decoded. False: failed or stopped. */
-    private static boolean recognize(Track t, StoryCaptions.Source source, double seconds, String expected, ByteBuffer cancel, ArrayList<StoryCaptions.Segment> all) throws Exception {
-        try (DictationAsr.AudioSource audio = StoryCaptions.openAudio(source)) {
-            if (audio == null) return true; // no audio track: no speech
-            final float[] buf = new float[PIECE];
-            int have = 0;
-            long before = 0; // samples recognized
-            String language = null;
-            boolean end = false;
-            while (!end) {
-                while (have < PIECE && cancel.getInt(0) == 0) {
-                    final int n = audio.read(buf, have, Math.min(RATE, PIECE - have));
-                    if (n <= 0) {
-                        end = true;
-                        break;
-                    }
-                    have += n;
-                }
-                if (cancel.getInt(0) != 0) return false;
-                final int cut = end ? have : quietest(buf, PIECE_MIN, have);
-                if (isHeard(buf, cut)) {
-                    final byte[] lines = WhisperAsr.captions(Arrays.copyOf(buf, cut), language, expected, MAX_CHARS, cancel);
-                    if (lines == null) return false;
-                    final String heard = parse(new String(lines, StandardCharsets.UTF_8), before / (RATE / 1000), all);
-                    if (heard != null) language = heard; // the video goes on in the language its first words were in
-                }
-                before += cut;
-                System.arraycopy(buf, cut, buf, 0, have - cut);
-                have -= cut;
-                final int percent = (int) Math.min(99, before * 100 / Math.max(1, (long) (seconds * RATE)));
-                final ArrayList<StoryCaptions.Segment> soFar = tidy(all);
-                AndroidUtilities.runOnUIThread(() -> {
-                    if (t.cancel != cancel) return;
-                    t.percent = percent;
-                    t.segments = soFar;
-                    for (View cell : new ArrayList<>(t.cells.keySet())) cell.invalidate();
-                    for (Runnable r : new ArrayList<>(listeners)) r.run();
-                });
-            }
-            return true;
+    /** The words -> captions, cut at sentences and pauses; each shown long enough to be read, and until the next one if that comes soon. */
+    private static ArrayList<StoryCaptions.Segment> cut(String text, int[] words) {
+        final ArrayList<StoryCaptions.Segment> out = new ArrayList<>();
+        StoryCaptions.build(out, text, words, 0, CharSequence::length, MAX_CHARS, true);
+        for (int i = 0; i < out.size(); i++) {
+            final StoryCaptions.Segment s = out.get(i);
+            final long next = i + 1 < out.size() ? out.get(i + 1).start : Long.MAX_VALUE;
+            s.end = Math.max(s.end, s.start + MIN_SHOWN_MS);
+            if (next - s.end < JOIN_GAP_MS) s.end = next;
         }
+        return out;
     }
 
-    /** The middle of the quietest 0.3 s of {@code samples} in [from, to). */
-    private static int quietest(float[] samples, int from, int to) {
-        final int window = RATE * 3 / 10, step = RATE / 20;
-        int best = to;
-        double least = Double.MAX_VALUE;
-        for (int i = from; i + window <= to; i += step) {
-            double sum = 0;
-            for (int j = i; j < i + window; j++) sum += samples[j] * samples[j];
-            if (sum <= least) {
-                least = sum;
-                best = i + window / 2;
-            }
-        }
-        return best;
-    }
-
-    /** Not silence: Whisper makes phrases up when there's nothing to hear. */
-    private static boolean isHeard(float[] samples, int count) {
-        final int window = RATE / 10;
-        for (int i = 0; i + window <= count; i += window) {
-            double sum = 0;
-            for (int j = i; j < i + window; j++) sum += samples[j] * samples[j];
-            if (Math.sqrt(sum / window) > .003) return true;
-        }
-        return false;
-    }
-
-    /** {@link org.telegram.whisper.WhisperNative#captions}' lines into {@code out}, {@code offset} ms on; the language, null: nothing said. */
-    private static String parse(String lines, long offset, ArrayList<StoryCaptions.Segment> out) {
-        final String[] rows = lines.split("\n");
-        boolean any = false;
-        for (int i = 1; i < rows.length; i++) {
-            final String[] cells = rows[i].split("\t", 3);
-            if (cells.length < 3 || TextUtils.isEmpty(cells[2])) continue;
-            out.add(segment(offset + Long.parseLong(cells[0]), offset + Long.parseLong(cells[1]), cells[2]));
-            any = true;
-        }
-        return any ? rows[0] : null;
-    }
-
-    private static StoryCaptions.Segment segment(long start, long end, String text) {
+    private static StoryCaptions.Segment segment(long start, long end, String text, int[] words) {
         final StoryCaptions.Segment s = new StoryCaptions.Segment();
         s.start = start;
         s.end = end;
         s.text = text;
+        s.words = words;
         return s;
-    }
-
-    /** Copies, each shown long enough to be read and until the next one if that comes soon, never two at once. */
-    private static ArrayList<StoryCaptions.Segment> tidy(ArrayList<StoryCaptions.Segment> all) {
-        final ArrayList<StoryCaptions.Segment> list = new ArrayList<>(all);
-        final ArrayList<StoryCaptions.Segment> out = new ArrayList<>(list.size());
-        for (int i = 0; i < list.size(); i++) {
-            final StoryCaptions.Segment s = list.get(i);
-            final long next = i + 1 < list.size() ? list.get(i + 1).start : Long.MAX_VALUE;
-            long end = Math.max(s.end, s.start + MIN_SHOWN_MS);
-            if (next < end || next - end < JOIN_GAP_MS) end = next;
-            if (end <= s.start) { // two begin at once: the first words go on in the next
-                if (i + 1 < list.size()) list.set(i + 1, segment(s.start, list.get(i + 1).end, s.text + " " + list.get(i + 1).text));
-                continue;
-            }
-            out.add(segment(s.start, end, s.text.toString()));
-        }
-        return out;
     }
 
     // ---------------------------------------------------------------- kept captions
 
     private static File file(long id) {
-        return new File(new File(ApplicationLoader.getFilesDirFixed(), "whisper_captions"), id + ".json");
+        return new File(new File(ApplicationLoader.getFilesDirFixed(), "video_captions"), id + ".json");
     }
 
     private static void load(Track t) {
@@ -445,10 +368,13 @@ public final class WhisperCaptions {
                     final JSONArray s = json.getJSONArray("segments");
                     for (int i = 0; i < s.length(); i++) {
                         final JSONArray a = s.getJSONArray(i);
-                        list.add(segment(a.getLong(0), a.getLong(1), a.getString(2)));
+                        final JSONArray w = a.getJSONArray(3);
+                        final int[] words = new int[w.length()];
+                        for (int k = 0; k < words.length; k++) words[k] = w.getInt(k);
+                        list.add(segment(a.getLong(0), a.getLong(1), a.getString(2), words));
                     }
                 } catch (Throwable e) {
-                    FileLog.e("Whisper: captions: unreadable, dropped", e);
+                    FileLog.e("Captions: unreadable, dropped", e);
                     list.clear();
                     f.delete();
                 }
@@ -480,7 +406,11 @@ public final class WhisperCaptions {
         Utilities.globalQueue.postRunnable(() -> {
             try {
                 final JSONArray s = new JSONArray();
-                for (StoryCaptions.Segment c : list) s.put(new JSONArray().put(c.start).put(c.end).put(c.text.toString()));
+                for (StoryCaptions.Segment c : list) {
+                    final JSONArray w = new JSONArray();
+                    if (c.words != null) for (int x : c.words) w.put(x);
+                    s.put(new JSONArray().put(c.start).put(c.end).put(c.text.toString()).put(w));
+                }
                 final byte[] bytes = new JSONObject().put("visible", visible).put("segments", s).toString().getBytes(StandardCharsets.UTF_8);
                 final File f = file(t.id), part = new File(f.getPath() + ".part");
                 f.getParentFile().mkdirs();
@@ -489,8 +419,19 @@ public final class WhisperCaptions {
                 }
                 if (!part.renameTo(f)) part.delete();
             } catch (Throwable e) {
-                FileLog.e("Whisper: captions: not kept", e);
+                FileLog.e("Captions: not kept", e);
             }
+        });
+    }
+
+    /** "Delete all local transcriptions" in the settings. */
+    public static void deleteAll() {
+        for (Track t : new ArrayList<>(tracks.values())) {
+            if (t.state == READY) stop(t);
+        }
+        Utilities.globalQueue.postRunnable(() -> {
+            final File[] files = file(0).getParentFile().listFiles();
+            if (files != null) for (File f : files) f.delete();
         });
     }
 

@@ -1,0 +1,25 @@
+The decoder runs thousands of tiny graphs: with several threads they wait for each other far longer than they work,
+and thousands of times longer when a core is busy with something else (a phone's interface). One thread is enough for it.
+
+diff --git a/src/parakeet.cpp b/src/parakeet.cpp
+index 50dd657..3af3a47 100644
+--- a/src/parakeet.cpp
++++ b/src/parakeet.cpp
+@@ -3638,7 +3638,7 @@ int parakeet_full_with_state(
+ 
+     const size_t tokens_before = state->decoded_tokens.size();
+ 
+-    if (!parakeet_decode(*ctx, *state, state->batch, params.n_threads, &params)) {
++    if (!parakeet_decode(*ctx, *state, state->batch, 1, &params)) {
+         PARAKEET_LOG_ERROR("%s: failed to decode\n", __func__);
+         return -7;
+     }
+@@ -3734,7 +3734,7 @@ int parakeet_chunk(
+ 
+     const size_t tokens_before = state->decoded_tokens.size();
+ 
+-    if (!parakeet_decode(*ctx, *state, state->batch, params.n_threads, &params)) {
++    if (!parakeet_decode(*ctx, *state, state->batch, 1, &params)) {
+         PARAKEET_LOG_ERROR("%s: failed to decode\n", __func__);
+         return -7;
+     }

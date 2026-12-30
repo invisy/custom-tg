@@ -1,6 +1,7 @@
 /whisper.cpp/
 /telegram/
 /model/
+/tinyasr/
 /out/
 /list.txt
 __pycache__/
