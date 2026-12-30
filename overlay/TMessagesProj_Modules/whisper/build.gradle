@@ -1,0 +1,40 @@
+// whisper.cpp as a library of its own (libtgwhisper.so, arm64 only), with the model in its assets.
+// scripts/prepare.py puts whisper.cpp into src/main/cpp/whisper.cpp and the model into src/main/assets/whisper.
+apply plugin: 'com.android.library'
+
+android {
+    namespace 'org.telegram.whisper'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    ndkVersion "27.2.12479018"
+
+    defaultConfig {
+        minSdk 23
+        consumerProguardFiles 'consumer-rules.pro'
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+        externalNativeBuild {
+            cmake {
+                version '3.22.1'
+                arguments '-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-23', '-DCMAKE_BUILD_TYPE=Release'
+                targets 'tgwhisper'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+    }
+}

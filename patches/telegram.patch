@@ -1,0 +1,246 @@
+diff --git a/TMessagesProj/build.gradle b/TMessagesProj/build.gradle
+index 739bb94..cddf2a4 100644
+--- a/TMessagesProj/build.gradle
++++ b/TMessagesProj/build.gradle
+@@ -120,6 +120,7 @@ dependencies {
+     api "androidx.media3:media3-transformer:$media3Version"
+     api project(':TMessagesProj_Modules:jlatexmath')
+     api project(':TMessagesProj_Modules:webrtc')
++    api project(':TMessagesProj_Modules:whisper')
+ 
+ //    implementation 'com.google.mlkit:translate:17.0.3'
+ 
+@@ -164,6 +165,10 @@ android {
+ 
+         multiDexEnabled true
+ 
++        ndk {
++            abiFilters "arm64-v8a" // [WHISPER] this build is for 64-bit ARM phones only
++        }
++
+         externalNativeBuild {
+             cmake {
+                 version '3.22.1'
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java b/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+index c4a3632..af40c59 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+@@ -22,7 +22,7 @@ public class BuildVars {
+     public static boolean LOGS_ENABLED = BuildConfig.DEBUG_VERSION;
+     public static boolean DEBUG_PRIVATE_VERSION = BuildConfig.DEBUG_PRIVATE_VERSION;
+     public static boolean USE_CLOUD_STRINGS = true;
+-    public static boolean CHECK_UPDATES = true;
++    public static boolean CHECK_UPDATES = false;
+     public static boolean NO_SCOPED_STORAGE = Build.VERSION.SDK_INT <= 29;
+     public static String BUILD_VERSION_STRING = BuildConfig.BUILD_VERSION_STRING;
+ 
+@@ -30,7 +30,7 @@ public class BuildVars {
+     public static String APP_HASH = "014b35b6184100b085b0d0572f9b5103";
+ 
+     // SafetyNet key for Google Identity SDK, set it to empty to disable
+-    public static String SAFETYNET_KEY = "AIzaSyDqt8P-7F7CPCseMkOiVRgb1LY8RN1bvH8";
++    public static String SAFETYNET_KEY = "";
+     public static String PLAYSTORE_APP_URL = "https://play.google.com/store/apps/details?id=org.telegram.messenger";
+     public static String HUAWEI_STORE_URL = "https://appgallery.huawei.com/app/C101184875";
+     public static String GOOGLE_AUTH_CLIENT_ID = "760348033671-81kmi3pi84p11ub8hp9a1funsv0rn2p9.apps.googleusercontent.com";
+@@ -41,8 +41,8 @@ public class BuildVars {
+     public static boolean IS_BILLING_UNAVAILABLE = false;
+ 
+     // works only on official app ids, disable on your forks
+-    public static boolean SUPPORTS_PASSKEYS = true;
+-    public static boolean SUPPORTS_FPNV = true;
++    public static boolean SUPPORTS_PASSKEYS = false;
++    public static boolean SUPPORTS_FPNV = false;
+ 
+     static {
+         if (ApplicationLoader.applicationContext != null) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java
+index f41a124..f2f8777 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/TranscribeButton.java
+@@ -737,6 +737,8 @@ public class TranscribeButton {
+                 AndroidUtilities.runOnUIThread(() -> {
+                     NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject, null, null, (Boolean) true, (Boolean) true);
+                 });
++            } else if (useLocal(messageObject) && org.telegram.ui.Dictation.WhisperAsr.isEnabled()) {
++                transcribeLocally(messageObject, delegate); // [WHISPER] its model is in the app: nothing to download
+             } else if (useLocal(messageObject)) {
+                 // [DICTATION] the model isn't here and won't download by itself (auto-download off for this network):
+                 // nothing would transcribe — the speech settings instead, where it's downloaded by hand
+@@ -906,6 +908,9 @@ public class TranscribeButton {
+      *  settings). */
+     public static boolean useLocal(MessageObject messageObject) {
+         if (messageObject == null || !messageObject.isVoice() && !messageObject.isRoundVideo()) return false;
++        if (org.telegram.ui.Dictation.WhisperAsr.isEnabled()) { // [WHISPER] whatever the server's models and Premium say
++            return org.telegram.ui.Dictation.DictationAsr.fitsLocalTranscription(messageObject.getDuration());
++        }
+         // a secret chat's messages aren't on the server: on the device whatever the setting says, or not at all
+         final boolean local = isSecret(messageObject)
+             || org.telegram.ui.Dictation.DictationAsr.isLocalTranscription(messageObject.currentAccount);
+@@ -983,6 +988,11 @@ public class TranscribeButton {
+         if (BuildVars.LOGS_ENABLED) {
+             FileLog.d("server transcription of msg_id=" + messageObject.getId() + " pending while on-device now: transcribing on the device");
+         }
++        if (org.telegram.ui.Dictation.WhisperAsr.isEnabled()) { // [WHISPER]
++            transcribeLocally(messageObject, null);
++            NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject);
++            return;
++        }
+         final org.telegram.ui.Dictation.DictationAsr.Route route = org.telegram.ui.Dictation.DictationAsr.route(
+             org.telegram.ui.Dictation.DictationLanguages.collectForFile(messageObject.getDialogId()));
+         if (route == null || org.telegram.ui.Dictation.DictationAsr.needsManualDownload(route.model)) {
+@@ -1035,14 +1045,14 @@ public class TranscribeButton {
+         final int account = messageObject.currentAccount;
+         final long dialogId = messageObject.getDialogId();
+         final long start = SystemClock.elapsedRealtime();
+-        final org.telegram.ui.Dictation.DictationAsr.Route route = org.telegram.ui.Dictation.DictationAsr.route(
++        final boolean whisper = org.telegram.ui.Dictation.WhisperAsr.isEnabled(); // [WHISPER]
++        final org.telegram.ui.Dictation.DictationAsr.Route route = whisper ? null : org.telegram.ui.Dictation.DictationAsr.route(
+             org.telegram.ui.Dictation.DictationLanguages.collectForFile(dialogId));
+         if (BuildVars.LOGS_ENABLED) {
+-            FileLog.d("local transcription of msg_id=" + messageObject.getId() + " with " + route);
++            FileLog.d("local transcription of msg_id=" + messageObject.getId() + " with " + (whisper ? "Whisper" : route));
+         }
+         final Integer key = reqInfoHash(messageObject);
+-        final org.telegram.ui.Dictation.DictationAsr.Context ctx = org.telegram.ui.Dictation.DictationAsr.contextFor(account, dialogId, messageObject);
+-        localCancels.put(key, org.telegram.ui.Dictation.DictationAsr.transcribeFile(path, route, ctx, new org.telegram.ui.Dictation.DictationAsr.FileListener() {
++        final org.telegram.ui.Dictation.DictationAsr.FileListener listener = new org.telegram.ui.Dictation.DictationAsr.FileListener() {
+             @Override
+             public void onModelMissing(String language) {
+                 localCancels.remove(key);
+@@ -1075,7 +1085,7 @@ public class TranscribeButton {
+                     if (TextUtils.isEmpty(text)) return;
+                     // the pieces so far: shown with the loading dots (not final), stored only at the end
+                     owner.voiceTranscription = text;
+-                    owner.voiceTranscriptionWords = words;
++                    owner.voiceTranscriptionWords = words.length > 0 ? words : null; // [WHISPER] none: no word timings
+                     owner.voiceTranscriptionLocal = true;
+                     owner.voiceTranscriptionFinal = false;
+                     owner.voiceTranscriptionOpen = true;
+@@ -1096,10 +1106,18 @@ public class TranscribeButton {
+                     openVideoTranscription(messageObject);
+                     MessagesStorage.getInstance(account).updateMessageVoiceTranscription(dialogId, messageObject.getId(), text, owner);
+                     NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.voiceTranscriptionUpdate, messageObject, null, null, (Boolean) true, (Boolean) true);
+-                    saveLocalTranscription(messageObject, text, owner.voiceTranscriptionWords);
++                    if (!whisper) { // [WHISPER] its text stays on this phone: not saved into the message for everyone
++                        saveLocalTranscription(messageObject, text, owner.voiceTranscriptionWords);
++                    }
+                 }, Math.max(0, 350 - (SystemClock.elapsedRealtime() - start)));
+             }
+-        }));
++        };
++        if (whisper) {
++            localCancels.put(key, org.telegram.ui.Dictation.WhisperAsr.transcribeFile(path, dialogId, listener));
++            return;
++        }
++        final org.telegram.ui.Dictation.DictationAsr.Context ctx = org.telegram.ui.Dictation.DictationAsr.contextFor(account, dialogId, messageObject);
++        localCancels.put(key, org.telegram.ui.Dictation.DictationAsr.transcribeFile(path, route, ctx, listener));
+     }
+ 
+     /**
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java
+index e51a6c8..b203c6e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/DictationAsr.java
+@@ -1853,7 +1853,7 @@ public final class DictationAsr {
+ 
+     /** Opens an incremental 16 kHz mono decoder: .ogg (Opus) via {@link #nativeDecodeOpen}, anything else (e.g. .mp4)
+      *  via {@link org.telegram.ui.Stories.recorder.StoryCaptions#openAudio}. */
+-    private static AudioSource openAudioStream(String path) {
++    static AudioSource openAudioStream(String path) { // [WHISPER] WhisperAsr reads the messages with it too
+         try {
+             final File f = new File(path);
+             if (isOgg(path)) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java
+index 0477ec6..c1dfd9b 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Dictation/SpeechSettingsActivity.java
+@@ -71,6 +71,7 @@ public class SpeechSettingsActivity extends UniversalFragment {
+     public static final int ID_LIVE_TEXT = 6;
+     private static final int ID_SHOW_DETECTED = 8; // betas: tinylid's verdicts over a dictation
+     private static final int ID_PARAGRAPHS = 13; // tinypar: long on-device transcriptions in paragraphs
++    private static final int ID_WHISPER = 14; // [WHISPER]
+     private static final int ID_COMPACT = 12; // [SPEECH-SETTINGS-LAYOUT]
+     public static final int ID_TRANSCRIBE_DEVICE = 10, ID_TRANSCRIBE_CLOUD = 11; // [SPEECH-SETTINGS-WHERE]
+     private static final int ID_LANGUAGE = 100; // + the row in rowLanguages (the user's languages first)
+@@ -370,6 +371,12 @@ public class SpeechSettingsActivity extends UniversalFragment {
+     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+         items.add(UItem.asCustom(ID_COMPACT, getCompactView()));
+         items.add(UItem.asShadow(null));
++        if (WhisperAsr.isSupported()) { // [WHISPER]
++            final boolean uk = "uk".equals(LocaleController.getInstance().getCurrentLocale().getLanguage());
++            items.add(UItem.asCheck(ID_WHISPER, uk ? "Розпізнавати через Whisper" : "Transcribe with Whisper").setChecked(WhisperAsr.isEnabled()));
++            items.add(UItem.asShadow(uk ? "Голосові й відеоповідомлення розпізнає Whisper small на цьому телефоні. Якщо вимкнути, працюватиме модель Telegram: вона швидша."
++                : "Voice and video messages are transcribed by Whisper small on this phone. When off, Telegram's own model is used: it's faster."));
++        }
+         items.add(UItem.asCheck(ID_LIVE_TEXT, LocaleController.getString(R.string.SpeechToTextLiveText)).setChecked(org.telegram.ui.VoiceLive.VoiceLive.isEnabled()));
+         items.add(UItem.asShadow(LocaleController.getString(R.string.SpeechToTextLiveTextInfo)));
+         final boolean local = DictationAsr.isLocalTranscription(currentAccount);
+@@ -443,6 +450,14 @@ public class SpeechSettingsActivity extends UniversalFragment {
+                 }
+                 break;
+             }
++            case ID_WHISPER: // [WHISPER]
++                WhisperAsr.setEnabled(!WhisperAsr.isEnabled());
++                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
++                    if (UserConfig.getInstance(a).isClientActivated()) {
++                        NotificationCenter.getInstance(a).postNotificationName(NotificationCenter.updateTranscriptionLock);
++                    }
++                }
++                break;
+             case ID_LIVE_TEXT:
+                 org.telegram.ui.VoiceLive.VoiceLive.setEnabled(!org.telegram.ui.VoiceLive.VoiceLive.isEnabled());
+                 break;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+index 5abcc1d..fded25e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+@@ -1111,7 +1111,7 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+             browserRow = rowCount++;
+             liteModeRow = rowCount++;
+             stickersRow = rowCount++;
+-            if (org.telegram.ui.Dictation.DictationAsr.isSupported()) speechRow = rowCount++; // [DICTATION] only with the server's models
++            if (org.telegram.ui.Dictation.DictationAsr.isSupported() || org.telegram.ui.Dictation.WhisperAsr.isSupported()) speechRow = rowCount++; // [DICTATION] only with the server's models
+             stickersSectionRow = rowCount++;
+ 
+             mediaSoundHeaderRow = rowCount++;
+diff --git a/TMessagesProj_App/build.gradle b/TMessagesProj_App/build.gradle
+index 730e45c..759c574 100644
+--- a/TMessagesProj_App/build.gradle
++++ b/TMessagesProj_App/build.gradle
+@@ -41,6 +41,7 @@ android {
+ 
+     androidResources {
+         noCompress += "pack"
++        noCompress += "ggmlw" // [WHISPER] the model is read in place
+         localeFilters += ["zz"]
+     }
+ 
+@@ -120,13 +121,13 @@ android {
+     productFlavors {
+         bundleAfat {
+             ndk {
+-                abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
++                abiFilters "arm64-v8a"
+             }
+             buildConfigField "boolean", "BUNDLE", "true"
+         }
+         afat {
+             ndk {
+-                abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
++                abiFilters "arm64-v8a"
+             }
+             sourceSets.debug {
+                 manifest.srcFile '../TMessagesProj/config/debug/AndroidManifest_SDK23.xml'
+diff --git a/settings.gradle b/settings.gradle
+index 0b2d7b2..e80a420 100644
+--- a/settings.gradle
++++ b/settings.gradle
+@@ -16,6 +16,7 @@ include ':TMessagesProj_AppTests'
+ // Third-party modules, kept in TMessagesProj_Modules (media3 is an included build there, below).
+ include ':TMessagesProj_Modules:webrtc'
+ include ':TMessagesProj_Modules:jlatexmath'
++include ':TMessagesProj_Modules:whisper'
+ project(':TMessagesProj_Modules:jlatexmath').projectDir = file('TMessagesProj_Modules/jlatexmath/jlatexmath')
+ 
+ dependencyResolutionManagement {
