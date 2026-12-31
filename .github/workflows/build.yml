@@ -45,12 +45,6 @@ jobs:
           git checkout -q FETCH_HEAD
           git apply ../patches/whisper.cpp.patch
 
-      - name: Parakeet (cache)
-        uses: actions/cache@v6
-        with:
-          path: model
-          key: model-${{ env.PARAKEET_MODEL }}
-
       - name: Parakeet, as the app downloads it
         run: |
           J=overlay/TMessagesProj/src/main/java/org/telegram/ui/Dictation/ParakeetAsr.java
@@ -105,14 +99,21 @@ jobs:
           "$SDKM" "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1" | tail -1
           df -h /
 
+      # no caches: in a private repository they'd take the free storage that the APK needs
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
 
       - name: Build
         working-directory: telegram
         run: |
           chmod +x gradlew
-          ./gradlew :TMessagesProj_App:assembleAfatRelease --no-daemon --stacktrace --max-workers=4 \
-            "-Dorg.gradle.jvmargs=-Xmx8g -XX:MaxMetaspaceSize=1g"
+          # a public repository's server has 4 cores and 16 GB, a private one's 2 and 8
+          HEAP=8g
+          [ "$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)" -ge 12 ] || HEAP=5g
+          echo "$(nproc) cores, heap $HEAP"
+          ./gradlew :TMessagesProj_App:assembleAfatRelease --no-daemon --stacktrace --max-workers="$(nproc)" \
+            "-Dorg.gradle.jvmargs=-Xmx$HEAP -XX:MaxMetaspaceSize=1g"
 
       - name: Check the APK
         run: |
