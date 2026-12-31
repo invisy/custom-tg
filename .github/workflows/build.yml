@@ -1,10 +1,8 @@
 name: Build APK
 
+# Only by hand: builds are made with build-local.sh, and an APK here is open to everyone while the repository is public
 on:
   workflow_dispatch:
-  push:
-    branches: [main, master]
-    paths-ignore: ['README.md']
 
 permissions:
   contents: read
@@ -116,19 +114,7 @@ jobs:
             "-Dorg.gradle.jvmargs=-Xmx$HEAP -XX:MaxMetaspaceSize=1g"
 
       - name: Check the APK
-        run: |
-          APK=$(find telegram/TMessagesProj_App/build/outputs/apk/afat/release -name '*.apk' | head -1)
-          [ -n "$APK" ] || { echo "::error::APK не знайдено"; exit 1; }
-          mkdir -p out && cp "$APK" out/TG-Voice.apk
-          unzip -v out/TG-Voice.apk > list.txt
-          grep 'lib/arm64-v8a/libtgparakeet.so' list.txt
-          for f in en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do grep "assets/speech/$f.packed" list.txt; done
-          if grep -i whisper list.txt; then echo "::error::В APK лишився Whisper"; exit 1; fi
-          BT="$ANDROID_HOME/build-tools/36.0.0"
-          "$BT/apksigner" verify --print-certs out/TG-Voice.apk | head -3
-          "$BT/aapt2" dump badging out/TG-Voice.apk | grep -E '^package|native-code' 
-          "$BT/aapt2" dump badging out/TG-Voice.apk | grep -q "package: name='$APP_ID'"
-          ls -l out
+        run: bash scripts/check_apk.sh telegram out/TG-Voice.apk
 
       - uses: actions/upload-artifact@v7
         with:

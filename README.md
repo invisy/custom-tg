@@ -20,17 +20,28 @@
 - Щоб розпізнати старі голосові наново іншою моделлю, видаліть локальні розшифровки в тих самих налаштуваннях.
 - Текст лишається на телефоні й не зберігається в повідомленні для інших.
 
-## Як зібрати
+## Як зібрати на своєму комп'ютері
 
-1. На my.telegram.org → API development tools отримайте `api_id` та `api_hash`.
-2. У репозиторії: **Settings → Secrets and variables → Actions** додайте секрети `TELEGRAM_API_ID` і `TELEGRAM_API_HASH`.
-3. **Actions → Build APK → Run workflow**.
-4. Коли збірка завершиться, завантажте **TG-Voice** у розділі Artifacts (зберігається 3 дні).
+Потрібні Linux x86_64, Windows із WSL2 (Ubuntu) або macOS, бажано від 16 ГБ пам'яті, та близько 30 ГБ місця.
+
+```bash
+git clone https://github.com/invisy/custom-tg.git ~/custom-tg
+cd ~/custom-tg
+./build-local.sh
+```
+
+Скрипт сам завантажить усе потрібне й запитає `api_id` та `api_hash` з my.telegram.org. Для push покладіть поруч свій `google-services.json`. APK буде в `out/TG-Voice.apk`; `./build-local.sh --install` ще й установить його на телефон через USB. Повторні збірки перезбирають лише змінене.
+
+## Як зібрати на GitHub
+
+1. **Settings → Secrets and variables → Actions**: секрети `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` і, для push, `GOOGLE_SERVICES_JSON`.
+2. **Actions → Build APK → Run workflow**.
+3. Завантажте **TG-Voice** у розділі Artifacts. У публічному репозиторії його бачать усі, тож потім видаліть.
 
 ## Push-сповіщення (за бажанням)
 
 1. У [Firebase](https://console.firebase.google.com) створіть проєкт і додайте Android-застосунок з назвою пакета `org.tgwhisper.messenger`.
-2. Вміст `google-services.json` збережіть у секреті репозиторію `GOOGLE_SERVICES_JSON`.
+2. `google-services.json` покладіть поруч із `build-local.sh` (для збірки на GitHub: його вміст у секрет `GOOGLE_SERVICES_JSON`).
 3. **Project settings → Service accounts → Generate new private key**. Цей файл завантажте лише на my.telegram.org, у розділ FCM credentials вашого застосунку. У репозиторій його не додавайте.
 4. Зберіть і встановіть APK заново.
 
@@ -49,6 +60,7 @@
 | `patches/telegram.patch` | зміни в коді Telegram |
 | `patches/whisper.cpp.patch` | виправлення швидкості в libparakeet |
 | `overlay/` | нові файли: модуль parakeet, `ParakeetAsr`, `VideoCaptions`, `SpeechBundle`, іконка |
+| `build-local.sh` | збірка на своєму комп'ютері |
 | `scripts/prepare.py` | накладає все на чистий код Telegram |
 | `test/run.sh` | перевірка Parakeet справжнім записом |
 | `versions.env` | версії всього |

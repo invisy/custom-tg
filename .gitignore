@@ -7,3 +7,4 @@
 __pycache__/
 google-services.json
 *firebase-adminsdk*.json
+/local.env
