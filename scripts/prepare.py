@@ -2,9 +2,11 @@
 """Turns a clean checkout of Telegram for Android into TG Voice.
 
 prepare.py <telegram dir> <whisper.cpp dir> <dir of tinyasr's models>
-Takes APP_ID, APP_NAME (versions.env) and TELEGRAM_API_ID, TELEGRAM_API_HASH (repository secrets) from the environment.
+Takes APP_ID, APP_NAME (versions.env) and TELEGRAM_API_ID, TELEGRAM_API_HASH and,
+if there is one, GOOGLE_SERVICES_JSON (repository secrets) from the environment.
 """
 import gzip
+import json
 import os
 import re
 import shutil
@@ -33,6 +35,21 @@ def edit(path, replace, at_least=1):
 
 def swap(old, new):
     return lambda text: (text.replace(old, new), text.count(old))
+
+
+def firebase(text, app_id):
+    """The user's google-services.json (secret GOOGLE_SERVICES_JSON): push notifications. Its values are never printed."""
+    try:
+        config = json.loads(text)
+    except ValueError:
+        fail("Secret GOOGLE_SERVICES_JSON is not JSON: copy the whole file, from the first { to the last }")
+    if "private_key" in config:
+        fail("Secret GOOGLE_SERVICES_JSON holds the service account key. That file is only for my.telegram.org; "
+             "here goes google-services.json. Replace the secret")
+    packages = [c.get("client_info", {}).get("android_client_info", {}).get("package_name") for c in config.get("client", [])]
+    if app_id not in packages:
+        fail(f"google-services.json has no Android app {app_id}: add one with this package name in Firebase")
+    return json.dumps(config, indent=2)
 
 
 def main():
@@ -71,7 +88,13 @@ def main():
     # A package and an account type of its own: installs beside the official app
     quoted = swap(f'"{OFFICIAL_ID}"', f'"{app_id}"')
     edit(telegram / "gradle.properties", swap(f"APP_PACKAGE={OFFICIAL_ID}\n", f"APP_PACKAGE={app_id}\n"))
-    edit(telegram / "TMessagesProj_App/google-services.json", quoted)
+    services = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
+    if services:
+        (telegram / "TMessagesProj_App/google-services.json").write_text(firebase(services, app_id), encoding="utf-8")
+        print("Push notifications: the user's Firebase project")
+    else:
+        edit(telegram / "TMessagesProj_App/google-services.json", quoted)
+        print("Push notifications: no Firebase project (secret GOOGLE_SERVICES_JSON)")
     edit(java / "messenger/ContactsController.java", quoted)
     for name in ("auth.xml", "auth_menu.xml", "sync_contacts.xml"):
         edit(main_src / "res/xml" / name, quoted)

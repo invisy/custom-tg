@@ -27,10 +27,17 @@
 3. **Actions → Build APK → Run workflow**.
 4. Коли збірка завершиться, завантажте **TG-Voice** у розділі Artifacts (зберігається 3 дні).
 
+## Push-сповіщення (за бажанням)
+
+1. У [Firebase](https://console.firebase.google.com) створіть проєкт і додайте Android-застосунок з назвою пакета `org.tgwhisper.messenger`.
+2. Вміст `google-services.json` збережіть у секреті репозиторію `GOOGLE_SERVICES_JSON`.
+3. **Project settings → Service accounts → Generate new private key**. Цей файл завантажте лише на my.telegram.org, у розділ FCM credentials вашого застосунку. У репозиторій його не додавайте.
+4. Зберіть і встановіть APK заново.
+
 ## Обмеження
 
 - Лише 64-бітні ARM-телефони. Parakeet потребує інструкцій dotprod і fp16 (приблизно з 2018 року).
-- Без власного Firebase push-сповіщення можуть не приходити. Дозвольте застосунку роботу у фоні.
+- Без власного Firebase push-сповіщення не працюють: увімкніть Keep-Alive Service і Background Connection та дозвольте застосунку роботу у фоні.
 - Карти та покупки через Google Play можуть не працювати.
 - Автооновлення немає. Щоб оновити Telegram, змініть `TELEGRAM_COMMIT` і `TINYASR_COMMIT` у `versions.env`; іноді доведеться правити й `patches/telegram.patch`.
 - APK підписано загальнодоступним тестовим ключем із репозиторію Telegram. Встановлюйте лише власні збірки. Для поширення замініть ключ.

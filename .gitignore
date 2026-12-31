@@ -5,3 +5,5 @@
 /out/
 /list.txt
 __pycache__/
+google-services.json
+*firebase-adminsdk*.json
