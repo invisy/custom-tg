@@ -567,3 +567,5 @@ public final class VideoCaptions {
         canvas.restore();
     }
 }
+
+// cache test
