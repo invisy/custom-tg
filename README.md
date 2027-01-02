@@ -35,7 +35,7 @@ cd ~/custom-tg
 ## Як зібрати на GitHub
 
 1. **Settings → Secrets and variables → Actions**: секрети `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` і, для push, `GOOGLE_SERVICES_JSON`.
-2. **Actions → Build APK → Run workflow**.
+2. **Actions → Build APK → Run workflow**. Зібраний код C++ кешується, тож наступні збірки коротші. Кеш, яким не користувалися 7 днів, GitHub видаляє.
 3. Завантажте **TG-Voice** у розділі Artifacts. У публічному репозиторії його бачать усі, тож потім видаліть.
 
 ## Push-сповіщення (за бажанням)

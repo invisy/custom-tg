@@ -56,8 +56,16 @@ jobs:
           ls -l model
           echo "$SHA  model/$PARAKEET_MODEL" | sha256sum -c
 
+      # once for each version of the engine
+      - uses: actions/cache@v6
+        id: tested
+        with:
+          path: parakeet-tested
+          key: parakeet-tested-${{ hashFiles('versions.env', 'patches/whisper.cpp.patch', 'overlay/TMessagesProj_Modules/parakeet/**', 'overlay/**/ParakeetAsr.java', 'test/**') }}
+
       - name: Test Parakeet with a real recording
-        run: test/run.sh whisper.cpp "model/$PARAKEET_MODEL"
+        if: steps.tested.outputs.cache-hit != 'true'
+        run: test/run.sh whisper.cpp "model/$PARAKEET_MODEL" && touch parakeet-tested
 
       - name: tinyasr's models
         run: |
@@ -97,21 +105,61 @@ jobs:
           "$SDKM" "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1" | tail -1
           df -h /
 
-      # no caches: in a private repository they'd take the free storage that the APK needs
-      - uses: gradle/actions/setup-gradle@v6
+      # The caches hold only compiled C++ and downloaded libraries. Gradle's own build cache stays off:
+      # it would hold the API keys from BuildVars, and a public repository's caches are not secret
+      - name: Compiler cache
+        run: |
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q ccache >/dev/null
+          cat >> "$GITHUB_ENV" <<E
+          CMAKE_C_COMPILER_LAUNCHER=ccache
+          CMAKE_CXX_COMPILER_LAUNCHER=ccache
+          CCACHE_DIR=$HOME/.ccache-tg
+          CCACHE_BASEDIR=$GITHUB_WORKSPACE
+          CCACHE_NOHASHDIR=1
+          CCACHE_COMPILERCHECK=%compiler% --version
+          CCACHE_SLOPPINESS=time_macros
+          CCACHE_MAXSIZE=1G
+          E
+
+      - uses: actions/cache/restore@v6
         with:
-          cache-disabled: true
+          path: ~/.ccache-tg
+          key: native-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: native-
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: libraries-${{ hashFiles('versions.env', 'patches/telegram.patch', 'overlay/**/*.gradle') }}
+          restore-keys: libraries-
 
       - name: Build
         working-directory: telegram
         run: |
           chmod +x gradlew
+          ccache -z
           # a public repository's server has 4 cores and 16 GB, a private one's 2 and 8
           HEAP=8g
           [ "$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)" -ge 12 ] || HEAP=5g
           echo "$(nproc) cores, heap $HEAP"
           ./gradlew :TMessagesProj_App:assembleAfatRelease --no-daemon --stacktrace --max-workers="$(nproc)" \
             "-Dorg.gradle.jvmargs=-Xmx$HEAP -XX:MaxMetaspaceSize=1g"
+
+      # also after a failed build, so that the next one doesn't start over
+      - name: What the compiler cache gave
+        id: ccache
+        if: always() && env.CCACHE_DIR
+        run: |
+          ccache -s
+          [ "$(ccache --print-stats | awk '$1 == "cache_miss" {print $2}')" = 0 ] || echo "changed=1" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/save@v6
+        if: always() && steps.ccache.outputs.changed
+        with:
+          path: ~/.ccache-tg
+          key: native-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Check the APK
         run: bash scripts/check_apk.sh telegram out/TG-Voice.apk
